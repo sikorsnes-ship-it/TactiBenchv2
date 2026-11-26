@@ -163,7 +163,8 @@ function load(){
   try{var r=localStorage.getItem(KEY);if(r){var o=JSON.parse(r);var d=defaults();for(var k in d)if(o[k]===undefined)o[k]=d[k];return o;}}catch(e){storageOk=false;}
   return defaults();
 }
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){if(storageOk){storageOk=false;banner();}}}
+function saveLocal(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){if(storageOk){storageOk=false;banner();}}}
+function save(){saveLocal();scheduleSync();}
 var S=load();
 function banner(){$('#banner').innerHTML=storageOk?'':'<div class="banner">Storage is unavailable in this view. Data is lost when the page closes.</div>';}
 
@@ -201,7 +202,7 @@ function bank(){var a=S.active;if(a&&a.running){var now=Date.now(),dt=(now-a.las
 function tick(){
   var a=S.active;if(!a||!a.running||a.finished){stopTicker();return;}
   var now=Date.now(),dt=(now-a.lastTick)/1000;if(dt<=0)return;a.lastTick=now;
-  var changed=advance(a,dt);save();
+  var changed=advance(a,dt);saveLocal();
   if(changed&&visibleMatchView()&&!sheet)render();else tickUI();
 }
 function visibleMatchView(){return !route.stack.length&&route.tab==='match';}
@@ -261,6 +262,7 @@ function currentView(){
 function viewHome(){
   var t=team(),a=S.active,r=record(finished(t.id));
   var h='<div class="pad"><div class="hdr">'+dot(t.color,50)+'<div><div class="b" style="font-size:20px">'+esc(t.name)+'</div><div class="cap">Dashboard</div></div></div>';
+  h+=loginHint();
   if(a){
     var live=a.running||a.started;
     var hs=a.isHome?a.my:a.opp,as=a.isHome?a.opp:a.my;
@@ -414,14 +416,14 @@ function viewSettings(){
     '<div class="row static"><span class="grow">Color</span>'+dot(t.color,26)+'</div><div class="row" data-act="pushTeams"><span class="grow accent">Change Team</span><span class="chev">›</span></div></div>'+
     '<h3>Match Management</h3><div class="list"><div class="row static"><span class="grow">Auto Substitution Recommendations</span><button class="switch '+(S.settings.autoSubs?'on':'')+'" data-act="toggleSubs" aria-label="toggle"></button></div></div>'+
     '<div class="hint">Get smart substitution suggestions during matches to balance playing time across all players.</div>'+
-    '<h3>Prototype data</h3><div class="list"><div class="row" data-act="demo"><span class="grow accent">Load demo data</span></div><div class="row" data-act="backup"><span class="grow accent">Backup / restore</span></div><div class="row" data-act="resetAsk"><span class="grow red">Erase all data</span></div></div>'+
-    '<div class="hint">Data lives only in this browser on this device. It is not synced with the real app.</div>'+
-    '<h3>About</h3><div class="list"><div class="row static"><span class="grow">Version</span><span class="sec">1.0.0 (web prototype)</span></div></div>'+
+    accountSection()+'<h3>Data</h3><div class="list"><div class="row" data-act="demo"><span class="grow accent">Load demo data</span></div><div class="row" data-act="backup"><span class="grow accent">Backup / restore</span></div><div class="row" data-act="resetAsk"><span class="grow red">Erase all data</span></div></div>'+
+    '<div class="hint">'+(CL.user?'Saved on this device and synced to your account, so it also works without internet.':'Data lives only in this browser on this device until you sign in.')+'</div>'+
+    '<h3>About</h3><div class="list"><div class="row static"><span class="grow">Version</span><span class="sec">1.1.0 (web, cloud sync)</span></div></div>'+
     '<div class="hint">TactiBench helps you manage player time, track statistics, and make informed substitution decisions.</div></div>';
 }
 
 function viewTeams(){
-  if(!S.teams.length)return emptyState('🏟️','No Teams Yet','Create your first team to get started','<button class="btn" data-act="newTeam">Create Team</button>');
+  if(!S.teams.length)return emptyState('🏟️','No Teams Yet',CL.user&&(CL.state==='syncing'||CL.state==='init')?'Loading your data…':'Create your first team to get started','<button class="btn" data-act="newTeam">Create Team</button>'+(CL.user?'':'<button class="btn b" style="margin-top:10px" data-act="signinOpen">Sign in to load your data</button>'));
   return '<div class="pad"><div class="list">'+S.teams.map(function(t){
     return '<div class="row" data-act="selectTeam" data-id="'+t.id+'">'+dot(t.color,34)+'<div class="grow b" style="font-size:17px">'+esc(t.name)+'</div>'+(t.id===S.teamId?'<span class="accent">✓</span>':'')+
       '<button class="tag" style="border:0;color:var(--red);cursor:pointer" data-act="delTeam" data-id="'+t.id+'">Delete</button></div>';
@@ -485,6 +487,7 @@ function sheetValid(){
     case 'goal':return !sheet.mine||!!sheet.scorer;
     case 'sub':return !!(sheet.out&&sheet.inn);
     case 'data':return sheet.text.trim().length>0;
+    case 'auth':return false;
   }
   return true;
 }
@@ -513,8 +516,18 @@ function renderSheet(){
     case 'summary':h=summarySheet();break;
     case 'confirm':
       h='<div class="backdrop" data-act="sheetCancel"></div><div class="dialog"><div class="b" style="font-size:17px">'+esc(sheet.title)+'</div><p>'+esc(sheet.msg)+'</p><div class="rowbtns"><button class="btn b" data-act="sheetCancel">Cancel</button><button class="btn '+(sheet.danger===false?'':'red')+'" data-act="sheetOk">'+esc(sheet.ok)+'</button></div></div>';break;
+    case 'auth':
+      h=shell('Sign in','Close','',true,
+        '<div class="hint" style="margin-top:0">Your teams, players and matches are stored in your account and are available on every device you sign in on. Data already on this device is added to your account.</div>'+
+        '<button class="btn" data-act="authGoogle" '+(sheet.busy?'disabled':'')+'>Continue with Google</button>'+
+        '<div class="hint">If Google sign-in does not work in the Home Screen app, use email and password below.</div>'+
+        '<div class="field"><label>Email</label><input type="email" inputmode="email" autocapitalize="none" autocomplete="email" data-in="sheetField" data-f="email" value="'+esc(sheet.email)+'"></div>'+
+        '<div class="field"><label>Password</label><input type="password" autocomplete="current-password" data-in="sheetField" data-f="pass" value="'+esc(sheet.pass)+'"></div>'+
+        '<div class="rowbtns"><button class="btn b" data-act="authIn" '+(sheet.busy?'disabled':'')+'>Sign in</button><button class="btn b" data-act="authNew" '+(sheet.busy?'disabled':'')+'>Create account</button></div>'+
+        '<button class="btn sm b" style="margin-top:10px" data-act="authReset" '+(sheet.busy?'disabled':'')+'>Forgot password?</button>'+
+        '<div class="hint" id="auth-msg">'+(sheet.busy?'Working…':esc(sheet.msg))+'</div>',true);break;
     case 'data':
-      h=shell('Backup','Close','Restore',!sheetValid(),'<div class="hint" style="margin-top:0">Copy this text somewhere safe. To restore, paste a backup here and tap Restore (this replaces the data in this browser).</div><textarea id="bk" style="min-height:220px;font-size:12px" data-in="sheetField" data-f="text">'+esc(sheet.text)+'</textarea><button class="btn b" style="margin-top:10px" data-act="copyBackup">Copy to clipboard</button><div class="hint" id="bk-msg"></div>');break;
+      h=shell('Backup','Close','Restore',!sheetValid(),'<div class="hint" style="margin-top:0">Copy this text somewhere safe. To restore, paste a backup here and tap Restore (this replaces the data in this browser'+(CL.user?' and in your cloud account':'')+').</div><textarea id="bk" style="min-height:220px;font-size:12px" data-in="sheetField" data-f="text">'+esc(sheet.text)+'</textarea><button class="btn b" style="margin-top:10px" data-act="copyBackup">Copy to clipboard</button><div class="hint" id="bk-msg"></div>');break;
   }
   o.innerHTML=h;
 }
@@ -660,6 +673,11 @@ var A={
         break;
     }
   },
+  signinOpen:function(){sheet={kind:'auth',email:'',pass:'',msg:'',busy:false};renderSheet();if(!CL.sdk)initCloud();},
+  authGoogle:function(){doAuth('google');},authIn:function(){doAuth('in');},authNew:function(){doAuth('new');},authReset:function(){doAuth('reset');},
+  syncNow:function(){sync();},
+  hideHint:function(){S.settings.hideLoginHint=true;saveLocal();render();},
+  signOutAsk:function(){confirmSheet('Sign out?','The data is removed from this device. It stays in your account and comes back when you sign in again.','Sign out',function(){doSignOut();});},
   demo:function(){loadDemo();render();},
   backup:function(){sheet={kind:'data',text:JSON.stringify(S)};renderSheet();},
   copyBackup:function(){
@@ -667,7 +685,7 @@ var A={
     try{navigator.clipboard.writeText(sheet.text).then(function(){if(m)m.textContent='Copied.';},function(){if(ta){ta.select();}if(m)m.textContent='Could not copy automatically. The text is selected, so use Copy from the menu.';});}
     catch(e){if(ta)ta.select();if(m)m.textContent='Could not copy automatically. The text is selected, so use Copy from the menu.';}
   },
-  resetAsk:function(){confirmSheet('Erase all data?','Teams, players, opponents and matches in this browser are deleted.','Erase',function(){stopTicker();S=defaults();save();su=null;route.stack=[];route.tab='home';closeSheet();render();});}
+  resetAsk:function(){confirmSheet('Erase all data?',CL.user?'Teams, players, opponents and matches are deleted here, in your cloud account and on your other devices.':'Teams, players, opponents and matches in this browser are deleted.','Erase',function(){stopTicker();S=defaults();save();su=null;route.stack=[];route.tab='home';closeSheet();render();});}
 };
 var I={
   sheetField:function(v,el){sheet[el.dataset.f]=v;var b=$('#sheet-ok');if(b)b.disabled=!sheetValid();},
@@ -684,7 +702,229 @@ var I={
 document.addEventListener('click',function(e){var el=e.target.closest('[data-act]');if(!el||el.disabled)return;var f=A[el.dataset.act];if(f){e.preventDefault();f(el.dataset,el);}});
 document.addEventListener('input',function(e){var el=e.target.closest('[data-in]');if(el&&I[el.dataset.in])I[el.dataset.in](el.value,el);});
 document.addEventListener('change',function(e){var el=e.target.closest('select[data-in]');if(el&&I[el.dataset.in])I[el.dataset.in](el.value,el);});
-document.addEventListener('visibilitychange',function(){if(!document.hidden){var a=S.active;if(a&&a.running&&!a.finished){tick();}}});
+document.addEventListener('visibilitychange',function(){if(!document.hidden){var a=S.active;if(a&&a.running&&!a.finished){tick();}if(CL.user&&Date.now()-CL.lastPull>60000)sync();}});
+window.addEventListener('online',function(){if(!CL.sdk)initCloud();else if(CL.user)sync();});
+window.addEventListener('offline',function(){if(CL.user)setState('offline');});
+
+/* ---------- cloud sync (Firebase) ---------- */
+var FB_CONFIG={apiKey:"AIzaSyDOOEPZWNo4TqLZ1ZqNpms61pAF_4LDt0M",authDomain:"tactibench.firebaseapp.com",projectId:"tactibench",storageBucket:"tactibench.firebasestorage.app",messagingSenderId:"55195461052",appId:"1:55195461052:web:d29aa3916c3846ed0637b9"};
+var FB_BASE='https://www.gstatic.com/firebasejs/10.14.1/';
+var COLLS=['teams','players','opponents','matches'];
+var CKEY='tactibench.cloud.v1';
+var CL={sdk:null,auth:null,db:null,user:null,state:'init',err:'',busy:false,again:false,timer:null,p:null,lastPull:0,lastOk:0,meta:null};
+function loadMeta(){try{var r=localStorage.getItem(CKEY);if(r){var o=JSON.parse(r);if(o&&o.shadow)return o;}}catch(e){}return {uid:null,shadow:{}};}
+function saveMeta(){try{localStorage.setItem(CKEY,JSON.stringify(CL.meta));}catch(e){}}
+CL.meta=loadMeta();
+function stable(o){
+  if(o===null||typeof o!=='object')return JSON.stringify(o===undefined?null:o);
+  if(Array.isArray(o))return '['+o.map(stable).join(',')+']';
+  return '{'+Object.keys(o).sort().filter(function(k){return o[k]!==undefined;}).map(function(k){return JSON.stringify(k)+':'+stable(o[k]);}).join(',')+'}';
+}
+function hash(s){var h1=0xdeadbeef,h2=0x41c6ce57;for(var i=0;i<s.length;i++){var c=s.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677);}
+  h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);
+  return (4294967296*(2097151&h2)+(h1>>>0)).toString(36);}
+function clean(o){return JSON.parse(JSON.stringify(o));}
+function dh(o){return hash(stable(o));}
+function withTimeout(p,ms){return new Promise(function(res,rej){var t=setTimeout(function(){rej({code:'timeout'});},ms);p.then(function(v){clearTimeout(t);res(v);},function(e){clearTimeout(t);rej(e);});});}
+
+/* local documents per collection (matches carry their player-stat rows) */
+function localDocs(coll){
+  var out={};
+  if(coll==='matches'){
+    var by={};S.pstats.forEach(function(r){(by[r.matchId]||(by[r.matchId]=[])).push(r);});
+    S.matches.forEach(function(m){var d=clean(m);d.stats=clean((by[m.id]||[]).slice().sort(function(a,b){return a.id<b.id?-1:a.id>b.id?1:0;}));out[m.id]=d;});
+  }else{
+    S[coll].forEach(function(x){out[x.id]=clean(x);});
+  }
+  return out;
+}
+function upsert(arr,d){for(var i=0;i<arr.length;i++)if(arr[i].id===d.id){arr[i]=d;return;}arr.push(d);}
+function applyRemote(coll,r){
+  var d=clean(r);
+  if(coll==='matches'){
+    var stats=d.stats||[];delete d.stats;
+    upsert(S.matches,d);
+    S.pstats=S.pstats.filter(function(x){return x.matchId!==d.id;}).concat(stats);
+  }else upsert(S[coll],d);
+}
+function removeLocal(coll,id){
+  if(coll==='matches')S.pstats=S.pstats.filter(function(x){return x.matchId!==id;});
+  S[coll]=S[coll].filter(function(x){return x.id!==id;});
+}
+/* Merge what the cloud holds into local data. Remote wins unless this device edited the item since the last sync. */
+function reconcile(coll,remote){
+  var L=localDocs(coll),sh=CL.meta.shadow[coll]||(CL.meta.shadow[coll]={}),changed=false;
+  Object.keys(remote).forEach(function(id){
+    var r=remote[id],rh=dh(r),l=L[id],s=sh[id];
+    if(!l){if(s===undefined){applyRemote(coll,r);sh[id]=rh;changed=true;}return;} /* else: deleted here, delete is pending */
+    var lh=dh(l);
+    if(lh===rh){sh[id]=rh;return;}
+    if(s===undefined||s===lh){applyRemote(coll,r);sh[id]=rh;changed=true;}
+    /* else: edited here since last sync, stays pending and wins */
+  });
+  Object.keys(L).forEach(function(id){
+    if(remote[id]!==undefined)return;
+    var s=sh[id];
+    if(s!==undefined){if(dh(L[id])===s){removeLocal(coll,id);changed=true;}delete sh[id];}
+  });
+  return changed;
+}
+function pendingOps(){
+  var ops=[];
+  COLLS.forEach(function(c){
+    var L=localDocs(c),sh=CL.meta.shadow[c]||{};
+    Object.keys(L).forEach(function(id){var h=dh(L[id]);if(sh[id]!==h)ops.push({coll:c,id:id,type:'set',data:L[id],h:h});});
+    Object.keys(sh).forEach(function(id){if(L[id]===undefined)ops.push({coll:c,id:id,type:'del'});});
+  });
+  return ops;
+}
+async function pull(){
+  var fs=CL.sdk.fs,uidv=CL.user.uid,changed=false;
+  var snaps=await Promise.all(COLLS.map(function(c){return withTimeout(fs.getDocsFromServer(fs.collection(CL.db,'users',uidv,c)),20000);}));
+  COLLS.forEach(function(c,i){
+    var remote={};snaps[i].forEach(function(d){var x=d.data();if(x&&x.id===undefined)x.id=d.id;remote[d.id]=x;});
+    if(reconcile(c,remote))changed=true;
+  });
+  if(changed){
+    if(!team()&&S.teams.length)S.teamId=S.teams[0].id;
+    saveLocal();
+  }
+  saveMeta();CL.lastPull=Date.now();
+  return changed;
+}
+async function push(){
+  var fs=CL.sdk.fs,uidv=CL.user.uid,ops=pendingOps();
+  for(var i=0;i<ops.length;i+=400){
+    var chunk=ops.slice(i,i+400),b=fs.writeBatch(CL.db);
+    chunk.forEach(function(o){var ref=fs.doc(CL.db,'users',uidv,o.coll,o.id);if(o.type==='set')b.set(ref,o.data);else b.delete(ref);});
+    await withTimeout(b.commit(),20000);
+    chunk.forEach(function(o){var sh=CL.meta.shadow[o.coll]||(CL.meta.shadow[o.coll]={});if(o.type==='set')sh[o.id]=o.h;else delete sh[o.id];});
+    saveMeta();
+  }
+}
+async function runSync(){
+  if(!CL.user||!CL.db)return;
+  if(typeof navigator!=='undefined'&&navigator.onLine===false){setState('offline');return;}
+  CL.busy=true;setState('syncing');
+  try{
+    var changed=await pull();
+    await push();
+    CL.lastOk=Date.now();CL.err='';setState('ok');
+    if(changed&&!sheet&&!su)render();
+  }catch(e){
+    var m=syncErr(e);
+    if(m==='offline'){setState('offline');}else{CL.err=m;setState('error');}
+  }
+  CL.busy=false;
+  if(CL.again){CL.again=false;scheduleSync();}
+}
+function sync(){if(CL.busy){CL.again=true;return CL.p;}CL.p=runSync();return CL.p;}
+function scheduleSync(){if(!CL.user)return;clearTimeout(CL.timer);CL.timer=setTimeout(sync,1500);}
+function syncErr(e){
+  var c=(e&&e.code)||'';
+  if(c==='permission-denied'||c==='firestore/permission-denied')return 'No access to your data. The Firestore rules may not be published yet.';
+  if(c==='unavailable'||c==='firestore/unavailable'||c==='timeout'||c==='auth/network-request-failed')return 'offline';
+  if(typeof navigator!=='undefined'&&navigator.onLine===false)return 'offline';
+  return (e&&e.message)?String(e.message).slice(0,140):'Unknown error';
+}
+function setState(s){CL.state=s;updateCloudUI();}
+function cloudStatusText(){
+  if(!CL.user)return CL.state==='unavail'?'Cloud is not reachable right now. Your data stays on this device.':'Not signed in. Your data is only on this device.';
+  switch(CL.state){
+    case 'syncing':return 'Syncing…';
+    case 'offline':return 'Offline. Changes are saved on this device and sync when you are back online.';
+    case 'error':return 'Sync problem: '+CL.err;
+    case 'ok':return 'Synced'+(CL.lastOk?' '+new Date(CL.lastOk).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'')+'.';
+  }
+  return 'Waiting for sync…';
+}
+function updateCloudUI(){var e=$('#cloud-status');if(e)e.textContent=cloudStatusText();}
+
+async function initCloud(){
+  if(CL.sdk)return;
+  try{
+    var sdk=window.__TB_SDK;
+    if(!sdk){
+      var m=await Promise.all([import(FB_BASE+'firebase-app.js'),import(FB_BASE+'firebase-auth.js'),import(FB_BASE+'firebase-firestore.js')]);
+      sdk={app:m[0],auth:m[1],fs:m[2]};
+    }
+    var app=sdk.app.initializeApp(FB_CONFIG);
+    CL.auth=sdk.auth.getAuth(app);
+    CL.db=sdk.fs.initializeFirestore(app,{experimentalAutoDetectLongPolling:true});
+    CL.sdk=sdk;
+    sdk.auth.onAuthStateChanged(CL.auth,onUser,function(){});
+  }catch(e){CL.sdk=null;setState('unavail');}
+}
+function wipeLocalData(){
+  stopTicker();var st=S.settings;S=defaults();S.settings.theme=st.theme;su=null;sheet=null;route.stack=[];route.tab='home';saveLocal();
+}
+function onUser(u){
+  CL.user=u||null;
+  if(!u){setState('out');if(!sheet&&!su)render();return;}
+  if(CL.meta.uid&&CL.meta.uid!==u.uid)wipeLocalData();
+  if(CL.meta.uid!==u.uid){CL.meta={uid:u.uid,shadow:{}};saveMeta();}
+  if(sheet&&sheet.kind==='auth')sheet=null;
+  if(!sheet&&!su)render();
+  setState('init');sync();
+}
+function authErr(e){
+  var c=(e&&e.code)||'';
+  switch(c){
+    case 'auth/popup-closed-by-user':case 'auth/cancelled-popup-request':return 'Sign-in was cancelled.';
+    case 'auth/popup-blocked':return 'The browser blocked the sign-in window. Use email and password below.';
+    case 'auth/network-request-failed':return 'No internet connection.';
+    case 'auth/invalid-credential':case 'auth/wrong-password':case 'auth/user-not-found':case 'auth/invalid-login-credentials':return 'Wrong email or password.';
+    case 'auth/email-already-in-use':return 'An account with this email already exists. Tap Sign in.';
+    case 'auth/weak-password':return 'The password must be at least 6 characters.';
+    case 'auth/invalid-email':case 'auth/missing-email':return 'That email address does not look right.';
+    case 'auth/missing-password':return 'Enter a password.';
+    case 'auth/too-many-requests':return 'Too many attempts. Wait a little and try again.';
+    case 'auth/operation-not-allowed':return 'This sign-in method is not turned on in Firebase yet.';
+    case 'auth/unauthorized-domain':return 'This web address is not authorized in Firebase (Authentication, Settings, Authorized domains).';
+    case 'auth/operation-not-supported-in-this-environment':return 'Google sign-in does not work in this view. Use email and password.';
+  }
+  return 'Sign-in failed'+(c?' ('+c+')':'')+'.';
+}
+async function doAuth(kind){
+  if(!sheet||sheet.kind!=='auth'||sheet.busy)return;
+  if(!CL.sdk){sheet.msg='Cloud is not available yet. Check your connection and try again.';renderSheet();initCloud();return;}
+  var a=CL.sdk.auth,em=sheet.email.trim(),pw=sheet.pass;
+  if(kind!=='google'&&!em){sheet.msg='Enter your email address.';renderSheet();return;}
+  if((kind==='in'||kind==='new')&&!pw){sheet.msg='Enter a password.';renderSheet();return;}
+  sheet.busy=true;sheet.msg='';renderSheet();
+  try{
+    if(kind==='google')await a.signInWithPopup(CL.auth,new a.GoogleAuthProvider());
+    else if(kind==='in')await a.signInWithEmailAndPassword(CL.auth,em,pw);
+    else if(kind==='new')await a.createUserWithEmailAndPassword(CL.auth,em,pw);
+    else if(kind==='reset'){await a.sendPasswordResetEmail(CL.auth,em);if(sheet&&sheet.kind==='auth'){sheet.busy=false;sheet.msg='If an account exists for that email, a reset link is on its way.';renderSheet();}return;}
+  }catch(e){if(sheet&&sheet.kind==='auth'){sheet.busy=false;sheet.msg=authErr(e);renderSheet();}return;}
+  if(sheet&&sheet.kind==='auth'){sheet=null;render();}
+}
+async function doSignOut(){
+  setState('syncing');
+  if(CL.user&&CL.db){await sync();await sync();}
+  if(pendingOps().length&&CL.user){setState(CL.state==='syncing'?'error':CL.state);confirmSheet('Not signed out','Your latest changes have not reached the cloud yet. Connect to the internet and try again.','OK',null,false);return;}
+  CL.meta={uid:null,shadow:{}};saveMeta();
+  try{await CL.sdk.auth.signOut(CL.auth);}catch(e){}
+  CL.user=null;wipeLocalData();setState('out');render();
+}
+function accountSection(){
+  var u=CL.user,h='<h3>Account</h3><div class="list">';
+  if(u){
+    h+='<div class="row static"><span class="grow">Signed in</span><span class="sec">'+esc(u.email||u.displayName||'Account')+'</span></div>'+
+      '<div class="row" data-act="syncNow"><span class="grow accent">Sync now</span></div>'+
+      '<div class="row" data-act="signOutAsk"><span class="grow red">Sign out</span></div></div>'+
+      '<div class="hint" id="cloud-status">'+esc(cloudStatusText())+'</div>';
+  }else{
+    h+='<div class="row" data-act="signinOpen"><span class="grow accent">Sign in to sync across devices</span><span class="chev">›</span></div></div>'+
+      '<div class="hint" id="cloud-status">'+esc(cloudStatusText())+'</div>';
+  }
+  return h;
+}
+function loginHint(){
+  if(CL.user||S.settings.hideLoginHint)return '';
+  return '<div class="card"><div class="b">Keep your data safe</div><div class="cap" style="margin:4px 0 10px">Sign in to store teams and matches in the cloud and use them on any device.</div><div style="display:flex;gap:8px"><button class="btn sm" data-act="signinOpen">Sign in</button><button class="btn sm b" data-act="hideHint">Not now</button></div></div>';
+}
 
 /* ---------- demo data ---------- */
 function loadDemo(){
@@ -731,6 +971,7 @@ function render(){
     else if(a.running){var now=Date.now(),dt=(now-a.lastTick)/1000;a.lastTick=now;if(dt>0)advance(a,dt);save();startTicker();}
   }
   render();
+  initCloud();
 })();
 })();
 </script>
